@@ -1,0 +1,57 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "WyzeSense bridge",
+        "description": "Plug the WyzeSense USB bridge into the machine that runs Home Assistant.",
+        "data": { "device": "Port" },
+        "data_description": { "device": "Use automatic detection unless you have more than one bridge. You can also type a path such as /dev/hidraw0." }
+      },
+      "reconfigure": {
+        "title": "Change the port",
+        "data": { "device": "Port" },
+        "data_description": { "device": "Use automatic detection unless you have more than one bridge. You can also type a path such as /dev/hidraw0." }
+      }
+    },
+    "error": {
+      "not_found": "The WyzeSense bridge was not found. Check that it is plugged in.",
+      "no_permission": "Home Assistant has no permission to use that port.",
+      "cannot_connect": "The bridge does not answer. Unplug it, plug it in again and retry."
+    },
+    "abort": {
+      "reconfigure_successful": "The port was changed."
+    }
+  },
+  "selector": {
+    "device": { "options": { "auto": "Detect automatically" } }
+  },
+  "entity": {
+    "sensor": { "last_seen": { "name": "Last report" } }
+  },
+  "exceptions": {
+    "not_connected": { "message": "The WyzeSense bridge is not connected." },
+    "scan_in_progress": { "message": "Wait for the search for new sensors to finish." },
+    "unknown_sensor": { "message": "There is no sensor {mac}." },
+    "delete_failed": { "message": "The bridge could not unpair the sensor: {error}" }
+  },
+  "issues": {
+    "deprecated_yaml": {
+      "title": "Remove WyzeSense from configuration.yaml",
+      "description": "WyzeSense is now configured from the interface and your configuration was imported. Delete the `platform: wyzesense` block under `binary_sensor` in `configuration.yaml` and restart Home Assistant."
+    }
+  },
+  "services": {
+    "scan": {
+      "name": "Add a sensor",
+      "description": "Lets a new sensor pair during the next 60 seconds."
+    },
+    "remove": {
+      "name": "Remove a sensor",
+      "description": "Unpairs a sensor from the bridge and deletes it from Home Assistant.",
+      "fields": {
+        "mac": { "name": "MAC", "description": "MAC address of the sensor." },
+        "force": { "name": "Force", "description": "Delete it from Home Assistant even if the bridge cannot unpair it." }
+      }
+    }
+  }
+}

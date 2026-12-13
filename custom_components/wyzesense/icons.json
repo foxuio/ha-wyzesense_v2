@@ -1,0 +1,6 @@
+{
+  "services": {
+    "scan": { "service": "mdi:magnify-scan" },
+    "remove": { "service": "mdi:delete" }
+  }
+}

@@ -1,0 +1,57 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Puente WyzeSense",
+        "description": "Conecta el puente USB WyzeSense al equipo donde se ejecuta Home Assistant.",
+        "data": { "device": "Puerto" },
+        "data_description": { "device": "Usa la detección automática salvo que tengas más de un puente. También puedes escribir una ruta como /dev/hidraw0." }
+      },
+      "reconfigure": {
+        "title": "Cambiar el puerto",
+        "data": { "device": "Puerto" },
+        "data_description": { "device": "Usa la detección automática salvo que tengas más de un puente. También puedes escribir una ruta como /dev/hidraw0." }
+      }
+    },
+    "error": {
+      "not_found": "No se encontró el puente WyzeSense. Comprueba que esté conectado.",
+      "no_permission": "Home Assistant no tiene permiso para usar ese puerto.",
+      "cannot_connect": "El puente no responde. Desconéctalo, vuelve a conectarlo e inténtalo de nuevo."
+    },
+    "abort": {
+      "reconfigure_successful": "Se cambió el puerto."
+    }
+  },
+  "selector": {
+    "device": { "options": { "auto": "Detectar automáticamente" } }
+  },
+  "entity": {
+    "sensor": { "last_seen": { "name": "Último aviso" } }
+  },
+  "exceptions": {
+    "not_connected": { "message": "El puente WyzeSense no está conectado." },
+    "scan_in_progress": { "message": "Espera a que termine la búsqueda de sensores nuevos." },
+    "unknown_sensor": { "message": "No existe el sensor {mac}." },
+    "delete_failed": { "message": "El puente no pudo desvincular el sensor: {error}" }
+  },
+  "issues": {
+    "deprecated_yaml": {
+      "title": "Elimina WyzeSense de configuration.yaml",
+      "description": "WyzeSense ahora se configura desde la interfaz y tu configuración ya se importó. Borra el bloque `platform: wyzesense` de `binary_sensor` en `configuration.yaml` y reinicia Home Assistant."
+    }
+  },
+  "services": {
+    "scan": {
+      "name": "Añadir un sensor",
+      "description": "Permite vincular un sensor nuevo durante los próximos 60 segundos."
+    },
+    "remove": {
+      "name": "Eliminar un sensor",
+      "description": "Desvincula un sensor del puente y lo borra de Home Assistant.",
+      "fields": {
+        "mac": { "name": "MAC", "description": "Dirección MAC del sensor." },
+        "force": { "name": "Forzar", "description": "Borrarlo de Home Assistant aunque el puente no pueda desvincularlo." }
+      }
+    }
+  }
+}

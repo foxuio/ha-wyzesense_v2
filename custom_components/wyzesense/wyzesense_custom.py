@@ -3,11 +3,9 @@ from builtins import str
 
 import os
 import time
-import six
 import struct
 import threading
 import datetime
-import argparse
 import binascii
 import errno
 
@@ -189,7 +187,7 @@ class Packet(object):
     def DelSensor(cls, mac):
         assert isinstance(mac, str)
         assert len(mac) == 8
-        return cls(cls.CMD_DEL_SENSOR, mac.encode('ascii'))
+        return cls(cls.CMD_DEL_SENSOR, mac.encode('latin-1'))
     
     @classmethod
     def GetSensorR1(cls, mac, r):
@@ -197,13 +195,13 @@ class Packet(object):
         assert len(r) == 16
         assert isinstance(mac, str)
         assert len(mac) == 8
-        return cls(cls.CMD_GET_SENSOR_R1, mac.encode('ascii') + r)
+        return cls(cls.CMD_GET_SENSOR_R1, mac.encode('latin-1') + r)
 
     @classmethod
     def VerifySensor(cls, mac):
         assert isinstance(mac, str)
         assert len(mac) == 8
-        return cls(cls.CMD_VERIFY_SENSOR, mac.encode('ascii') + b"\xFF\x04")
+        return cls(cls.CMD_VERIFY_SENSOR, mac.encode('latin-1') + b"\xFF\x04")
 
     @classmethod
     def UpdateCC1310(cls):
@@ -222,20 +220,30 @@ class Packet(object):
         assert (cmd >> 0x8) == TYPE_ASYNC
         return cls(cls.ASYNC_ACK, cmd)
 
+SENSOR_SWITCH    = 0x01
+SENSOR_MOTION    = 0x02
+SENSOR_LEAK      = 0x03
+SENSOR_SWITCH_V2 = 0x0E
+SENSOR_MOTION_V2 = 0x0F
+
+EVENT_HEARTBEAT  = 0xA1
+EVENT_ALARM      = 0xA2
+
 class SensorEvent(object):
-    def __init__(self, mac, timestamp, event_type, event_data):
+    def __init__(self, mac, timestamp, event_type, sensor_type=None, state=None, battery=None, signal=None, raw=b""):
         self.MAC = mac
         self.Timestamp = timestamp
         self.Type = event_type
-        self.Data = event_data
-    
+        self.SensorType = sensor_type
+        self.State = state
+        self.Battery = battery
+        self.Signal = signal
+        self.Raw = raw
+
     def __str__(self):
-        s = "[%s][%s]" % (self.Timestamp.strftime("%Y-%m-%d %H:%M:%S"), self.MAC)
-        if self.Type == 'state':
-            s += "StateEvent: sensor_type=%s, state=%s, battery=%d, signal=%d" % self.Data
-        else:
-            s += "RawEvent: type=%s, data=%s" % (self.Type, bytes_to_hex(self.Data))
-        return s
+        return "[%s][%s] %s: sensor_type=%s, state=%s, battery=%s, signal=%s, raw=%s" % (
+            self.Timestamp, self.MAC, self.Type, self.SensorType, self.State,
+            self.Battery, self.Signal, bytes_to_hex(self.Raw))
 
 class Dongle(object):
     _CMD_TIMEOUT = 5
@@ -252,22 +260,19 @@ class Dongle(object):
 
         timestamp, event_type, sensor_mac = struct.unpack_from(">QB8s", pkt.Payload)
         timestamp = datetime.datetime.fromtimestamp(timestamp/1000.0)
-        sensor_mac = sensor_mac.decode('ascii')
-        alarm_data = pkt.Payload[17:]
-        if event_type == 0xA2:
-            if alarm_data[0] == 0x01 or alarm_data[0] == 0x0E:
-                sensor_type = "switch"
-                sensor_state = "open" if alarm_data[5] == 1 else "close"
-            elif alarm_data[0] == 0x02 or alarm_data[0] == 0x0F:
-                sensor_type = "motion"
-                sensor_state = "active" if alarm_data[5] == 1 else "inactive"
-            else:
-                log.info("Unknown Sensor Type: %x", alarm_data[0])
-                sensor_type = "unknown"
-                sensor_state = "unknown"
-            e = SensorEvent(sensor_mac, timestamp, "state", (sensor_type, sensor_state, alarm_data[2], alarm_data[8]))
+        sensor_mac = sensor_mac.decode('latin-1')
+        data = pkt.Payload[17:]
+        if event_type in (EVENT_ALARM, EVENT_HEARTBEAT) and len(data) >= 9:
+            is_alarm = event_type == EVENT_ALARM
+            e = SensorEvent(
+                sensor_mac, timestamp, "state" if is_alarm else "status",
+                sensor_type=data[0],
+                state=data[5] == 1 if is_alarm else None,
+                battery=data[2],
+                signal=-data[8],
+                raw=data)
         else:
-            e = SensorEvent(sensor_mac, timestamp, "raw_%02X" % event_type, alarm_data)
+            e = SensorEvent(sensor_mac, timestamp, "raw_%02X" % event_type, raw=data)
 
         self.__on_event(self, e)
 
@@ -282,13 +287,16 @@ class Dongle(object):
         msg = pkt.Payload[9:]
         log.info("LOG: time=%s, data=%s", tm.isoformat(), bytes_to_hex(msg))
 
-    def __init__(self, device, event_handler):
+    def __init__(self, device, event_handler, disconnect_handler=None):
         self.__lock = threading.Lock()
+        self.__cmd_lock = threading.RLock()
+        self.__scan_event = None
+        self.__on_disconnect = disconnect_handler
         self.__device = device
         self.__fd = os.open(device, os.O_RDWR | os.O_NONBLOCK)
         self.__sensors = {}
         self.__exit_event = threading.Event()
-        self.__thread = threading.Thread(target = self._Worker)
+        self.__thread = threading.Thread(target=self._Worker, name="wyzesense", daemon=True)
         self.__on_event = event_handler
 
         self.__handlers = {
@@ -309,6 +317,8 @@ class Dongle(object):
                 raise e
 
         if not s:
+            if not os.path.exists(self.__device):
+                raise OSError(errno.EIO, "The dongle was unplugged")
             log.info("Nothing read")
             return b""
 
@@ -347,13 +357,10 @@ class Dongle(object):
         handler(pkt)
 
     def _Worker(self):
-        while True: #Watchdog
+        while not self.__exit_event.is_set(): #Watchdog
             try:
                 s = b""
-                while True:
-                    if self.__exit_event.isSet():
-                        break
-                    
+                while not self.__exit_event.is_set():
                     s += self._ReadRawHID()
                     #if s:
                     #    log.info("Incoming buffer: %s", bytes_to_hex(s))
@@ -373,20 +380,30 @@ class Dongle(object):
                     s = s[pkt.Length:]
                     self._HandlePacket(pkt)
             except OSError as e:
-                log.error(e)
+                if not self.__exit_event.is_set():
+                    log.warning("Lost connection to the dongle: %s", e)
+                    self.__exit_event.set()
+                    self.StopScan()
+                    if self.__on_disconnect:
+                        self.__on_disconnect(self, e)
                 break
-            except:
+            except Exception:
                 log.exception("Ignoring non-OSError in worker thread. Please share the error logs with the developers.")
 
     def _DoCommand(self, pkt, handler, timeout=_CMD_TIMEOUT):
-        e = threading.Event()
-        oldHandler = self._SetHandler(pkt.Cmd + 1, lambda pkt: handler(pkt, e))
-        self._SendPacket(pkt)
-        result = e.wait(timeout)
-        self._SetHandler(pkt.Cmd + 1, oldHandler)
+        if self.__exit_event.is_set():
+            raise ConnectionError("Dongle is disconnected")
+        with self.__cmd_lock:
+            e = threading.Event()
+            oldHandler = self._SetHandler(pkt.Cmd + 1, lambda pkt: handler(pkt, e))
+            try:
+                self._SendPacket(pkt)
+                result = e.wait(timeout)
+            finally:
+                self._SetHandler(pkt.Cmd + 1, oldHandler)
 
         if not result:
-            raise TimeoutError("_DoCommand")
+            raise TimeoutError("Command %04X timed out" % pkt.Cmd)
 
     def _DoSimpleCommand(self, pkt, timeout=_CMD_TIMEOUT):
         ctx = self.CmdContext(result = None)
@@ -423,7 +440,7 @@ class Dongle(object):
         log.debug("Start GetMAC...")
         resp = self._DoSimpleCommand(Packet.GetMAC())
         assert len(resp.Payload) == 8
-        mac = resp.Payload.decode('ascii')
+        mac = resp.Payload.decode('latin-1')
         log.debug("GetMAC returns %s", mac)
         return mac
     
@@ -437,7 +454,7 @@ class Dongle(object):
     def _GetVersion(self):
         log.debug("Start GetVersion...")
         resp = self._DoSimpleCommand(Packet.GetVersion())
-        version = resp.Payload.decode('ascii')
+        version = resp.Payload.decode('latin-1')
         log.debug("GetVersion returns %s", version)
         return version
 
@@ -473,7 +490,7 @@ class Dongle(object):
 
             def cmd_handler(pkt, e):
                 assert len(pkt.Payload) == 8
-                mac = pkt.Payload.decode('ascii')
+                mac = pkt.Payload.decode('latin-1')
                 log.debug("Sensor %d/%d, MAC:%s", ctx.index + 1, ctx.count, mac)
 
                 ctx.sensors.append(mac)
@@ -504,9 +521,13 @@ class Dongle(object):
             # log.debug("Dongle version: %s", self.Version)
 
             self._FinishAuth()
-        except:
+        except BaseException:
             self.Stop()
             raise
+
+    @property
+    def Connected(self):
+        return not self.__exit_event.is_set()
 
     def List(self):
         sensors = self._GetSensors()
@@ -517,9 +538,17 @@ class Dongle(object):
 
     def Stop(self, timeout=_CMD_TIMEOUT):
         self.__exit_event.set()
-        os.close(self.__fd)
-        self.__fd = None
-        self.__thread.join(timeout)
+        self.StopScan()
+        if self.__thread.is_alive() and self.__thread is not threading.current_thread():
+            self.__thread.join(timeout)
+        fd, self.__fd = self.__fd, None
+        if fd is not None:
+            os.close(fd)
+
+    def StopScan(self):
+        evt = self.__scan_event
+        if evt:
+            evt.set()
 
     def Scan(self, timeout=60):
         log.debug("Start Scan...")
@@ -527,24 +556,29 @@ class Dongle(object):
         ctx = self.CmdContext(evt=threading.Event(), result=None)
         def scan_handler(pkt):
             assert len(pkt.Payload) == 11
-            ctx.result = (pkt.Payload[1:9].decode('ascii'), pkt.Payload[9], pkt.Payload[10])
+            if pkt.Payload[1:9] == b"\xff" * 8:
+                log.warning("Ignoring a sensor that reported an invalid MAC")
+                return
+            ctx.result = (pkt.Payload[1:9].decode('latin-1'), pkt.Payload[9], pkt.Payload[10])
             ctx.evt.set()
-        
+
+        self.__scan_event = ctx.evt
         old_handler = self._SetHandler(Packet.NOTIFY_SENSOR_SCAN, scan_handler)
         try:
             self._DoSimpleCommand(Packet.EnableScan())
 
-
-            if ctx.evt.wait(timeout):
+            ctx.evt.wait(timeout)
+            if ctx.result:
                 s_mac, s_type, s_ver = ctx.result
                 log.debug("Sensor found: mac=[%s], type=%d, version=%d", s_mac, s_type, s_ver)
                 r1 = self._GetSensorR1(s_mac, b'Ok5HPNQ4lf77u754')
                 log.debug("Sensor R1: %r", bytes_to_hex(r1))
             else:
-                log.debug("Sensor discovery timeout...")
+                log.debug("No sensor discovered")
 
             self._DoSimpleCommand(Packet.DisableScan())
         finally:
+            self.__scan_event = None
             self._SetHandler(Packet.NOTIFY_SENSOR_SCAN, old_handler)
         if ctx.result:
             s_mac, s_type, s_ver = ctx.result
@@ -555,12 +589,22 @@ class Dongle(object):
         resp = self._DoSimpleCommand(Packet.DelSensor(str(mac)))
         log.debug("CmdDelSensor returns %s", bytes_to_hex(resp.Payload))
         assert len(resp.Payload) == 9
-        ack_mac = resp.Payload[:8].decode('ascii')
+        ack_mac = resp.Payload[:8].decode('latin-1')
         ack_code = resp.Payload[8]
         assert ack_code == 0xFF, "CmdDelSensor: Unexpected ACK code: 0x%02X" % ack_code
         assert ack_mac == mac, "CmdDelSensor: MAC mismatch, requested:%s, returned:%s" % (mac, ack_mac)
         log.debug("CmdDelSensor: %s deleted", mac)
 
 
-def Open(device, event_handler):
-    return Dongle(device, event_handler)
+def Open(device, event_handler, disconnect_handler=None):
+    return Dongle(device, event_handler, disconnect_handler)
+
+
+def FindDongles():
+    base = "/sys/class/hidraw"
+    try:
+        names = sorted(os.listdir(base))
+    except OSError:
+        return []
+    paths = {name: os.path.realpath(os.path.join(base, name)).lower() for name in names}
+    return ["/dev/" + name for name, path in paths.items() if "e024" in path and "1a86" in path]
